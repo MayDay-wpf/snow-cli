@@ -1045,7 +1045,7 @@ export const zhTW: TranslationKeys = {
 			},
 			tuiMode: {
 				fullscreen:
-					'介面模式: 全螢幕 TUI（滑鼠滾輪 / PageUp / PageDown 捲動，按住 Shift 可選取文字）',
+					'介面模式: 全螢幕 TUI（滑鼠滾輪 / PageUp / PageDown 捲動，拖曳滑鼠選取訊息並自動複製）',
 				classic: '介面模式: 經典模式',
 				statusFullscreen: '介面模式: 全螢幕 TUI',
 				statusClassic: '介面模式: 經典模式',
@@ -1720,6 +1720,8 @@ export const zhTW: TranslationKeys = {
 		statusPaused: '已暫停 - 使用 /continue 繼續或按 ESC 中斷',
 		inputCopySuccess: '已複製輸入框內容到剪貼簿',
 		inputCopyFailedPrefix: '複製輸入框內容失敗',
+		selectionCopySuccess: '已複製選取內容到剪貼簿',
+		selectionCopyFailedPrefix: '複製選取內容失敗',
 		// Profile switch
 		profileCurrent: '目前設定檔',
 		profileSwitchHint: '切換',

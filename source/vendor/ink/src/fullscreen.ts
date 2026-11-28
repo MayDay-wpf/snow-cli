@@ -8,6 +8,9 @@
  * by the viewport size regardless of how long the session runs.
  */
 
+import sliceAnsi from 'slice-ansi';
+import stringWidth from 'string-width';
+
 /**
  * Enter alternate screen, disable auto-wrap (prevents accidental scrolling
  * when a line is exactly `columns` wide), enable mouse tracking
@@ -53,17 +56,139 @@ export const registerFullScreenController = (
 		controller;
 };
 
+/**
+ * Point on the visible full-screen frame (0-based column / row).
+ */
+export type FullScreenPoint = {
+	x: number;
+	y: number;
+};
+
+/**
+ * In-app text selection for full-screen mode.
+ *
+ * Mouse tracking is enabled in full-screen mode, so the terminal no longer
+ * performs its native selection. The application therefore tracks the drag
+ * itself and Ink paints the highlight and extracts the selected text from
+ * the last rendered frame. Coordinates are screen based (rows of the
+ * visible frame). `bounds` restricts the selection to a rectangular region
+ * (e.g. the conversation viewport) so that the scrollbar, header or input
+ * box are never part of the copied text. left/top inclusive, right/bottom
+ * exclusive.
+ */
+export type FullScreenSelection = {
+	anchor: FullScreenPoint;
+	focus: FullScreenPoint;
+	bounds: {left: number; top: number; right: number; bottom: number};
+};
+
 export type FullScreenFrameState = {
 	previousLines: string[];
 	previousCursor: string;
 	needsClear: boolean;
+	/**
+	 * Lines of the last frame BEFORE the selection highlight was applied.
+	 * Used to extract the selected text.
+	 */
+	sourceLines: string[];
+	selection?: FullScreenSelection;
 };
 
 export const createFullScreenFrameState = (): FullScreenFrameState => ({
 	previousLines: [],
 	previousCursor: '',
 	needsClear: true,
+	sourceLines: [],
+	selection: undefined,
 });
+
+// eslint-disable-next-line no-control-regex
+const ANSI_RE =
+	/\u001B\][^\u0007\u001B]*(?:\u0007|\u001B\\)|\u001B\[[0-?]*[ -/]*[@-~]|\u001B[@-Z\\-_]/g;
+
+const stripAnsi = (text: string): string => text.replace(ANSI_RE, '');
+
+const INVERSE = '\u001B[7m';
+const RESET = '\u001B[0m';
+
+type SelectionRowRange = {row: number; start: number; end: number};
+
+/**
+ * Convert a selection into per-row column ranges ([start, end), clamped to
+ * the selection bounds). Linear (text-editor like) selection: the first row
+ * starts at the anchor, middle rows span the full bounds width and the last
+ * row ends at (and includes) the focus column.
+ */
+const getSelectionRows = (
+	selection: FullScreenSelection,
+	rows: number,
+): SelectionRowRange[] => {
+	const {bounds} = selection;
+	const left = Math.max(0, bounds.left);
+	const right = Math.max(left, bounds.right);
+	const top = Math.max(0, bounds.top);
+	const bottom = Math.min(rows, bounds.bottom);
+	if (right <= left || bottom <= top) {
+		return [];
+	}
+
+	const clampPoint = (point: FullScreenPoint): FullScreenPoint => ({
+		x: Math.min(right - 1, Math.max(left, point.x)),
+		y: Math.min(bottom - 1, Math.max(top, point.y)),
+	});
+
+	const a = clampPoint(selection.anchor);
+	const b = clampPoint(selection.focus);
+	const [start, end] =
+		a.y < b.y || (a.y === b.y && a.x <= b.x) ? [a, b] : [b, a];
+
+	const ranges: SelectionRowRange[] = [];
+	for (let row = start.y; row <= end.y; row++) {
+		const colStart = row === start.y ? start.x : left;
+		const colEnd = row === end.y ? end.x + 1 : right;
+		if (colEnd > colStart) {
+			ranges.push({row, start: colStart, end: colEnd});
+		}
+	}
+
+	return ranges;
+};
+
+const padToWidth = (text: string, width: number): string => {
+	const missing = width - stringWidth(stripAnsi(text));
+	return missing > 0 ? text + ' '.repeat(missing) : text;
+};
+
+/**
+ * Paint columns [start, end) of `line` in inverse video.
+ */
+const highlightLine = (line: string, start: number, end: number): string => {
+	const before = padToWidth(sliceAnsi(line, 0, start), start);
+	const middle = padToWidth(
+		stripAnsi(sliceAnsi(line, start, end)),
+		end - start,
+	);
+	const after = sliceAnsi(line, end);
+	return `${before}${RESET}${INVERSE}${middle}${RESET}${after}`;
+};
+
+/**
+ * Plain text currently covered by the selection (taken from the last
+ * rendered frame). Trailing spaces of every row are trimmed.
+ */
+export const getFullScreenSelectionText = (
+	state: FullScreenFrameState,
+): string => {
+	if (!state.selection) {
+		return '';
+	}
+
+	return getSelectionRows(state.selection, state.sourceLines.length)
+		.map(({row, start, end}) =>
+			stripAnsi(sliceAnsi(state.sourceLines[row] ?? '', start, end)).trimEnd(),
+		)
+		.join('\n');
+};
 
 /**
  * Build the escape sequence that brings the screen from `state` to the new
@@ -98,9 +223,22 @@ export const buildFullScreenFrame = (
 		state.needsClear = false;
 	}
 
+	// Keep the un-highlighted frame for selection text extraction, then
+	// paint the selection (inverse video) on top of it.
+	state.sourceLines = lines.slice(0, safeRows);
+	const highlighted = new Map<number, {start: number; end: number}>();
+	if (state.selection) {
+		for (const range of getSelectionRows(state.selection, safeRows)) {
+			highlighted.set(range.row, range);
+		}
+	}
+
 	const nextLines: string[] = [];
 	for (let row = 0; row < safeRows; row++) {
-		const line = lines[row] ?? '';
+		const range = highlighted.get(row);
+		const line = range
+			? highlightLine(lines[row] ?? '', range.start, range.end)
+			: lines[row] ?? '';
 		nextLines.push(line);
 
 		if (state.previousLines[row] !== line) {

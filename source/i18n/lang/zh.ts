@@ -1042,7 +1042,7 @@ export const zh: TranslationKeys = {
 			},
 			tuiMode: {
 				fullscreen:
-					'界面模式: 全屏 TUI（鼠标滚轮 / PageUp / PageDown 滚动，按住 Shift 可选中文本）',
+					'界面模式: 全屏 TUI（鼠标滚轮 / PageUp / PageDown 滚动，拖拽鼠标选中消息并自动复制）',
 				classic: '界面模式: 经典模式',
 				statusFullscreen: '界面模式: 全屏 TUI',
 				statusClassic: '界面模式: 经典模式',
@@ -1717,6 +1717,8 @@ export const zh: TranslationKeys = {
 		statusPaused: '已暂停 - 使用 /continue 继续或按 ESC 中断',
 		inputCopySuccess: '已复制输入框内容到剪贴板',
 		inputCopyFailedPrefix: '复制输入框内容失败',
+		selectionCopySuccess: '已复制选中内容到剪贴板',
+		selectionCopyFailedPrefix: '复制选中内容失败',
 		// Profile switch
 		profileCurrent: '当前配置',
 		profileSwitchHint: '切换',

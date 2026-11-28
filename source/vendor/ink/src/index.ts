@@ -33,7 +33,10 @@ export {
 	leaveFullScreen,
 	requestFullScreenRepaint,
 	isFullScreenActive,
+	setFullScreenSelection,
+	getFullScreenSelectionText,
 } from './ink.js';
+export type {FullScreenSelection, FullScreenPoint} from './fullscreen.js';
 export {default as useMouse} from './hooks/use-mouse.js';
 export type {MouseEvent, MouseAction, MouseButton} from './mouse.js';
 export type {DOMElement} from './dom.js';

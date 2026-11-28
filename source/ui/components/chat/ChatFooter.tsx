@@ -12,6 +12,10 @@ import TodoTree from '../special/TodoTree.js';
 import type {TodoItem} from '../../../mcp/types/todo.types.js';
 import {sessionManager} from '../../../utils/session/sessionManager.js';
 import {todoEvents} from '../../../utils/events/todoEvents.js';
+import {
+	selectionCopyEvents,
+	type SelectionCopyResult,
+} from '../../../utils/events/selectionCopyEvents.js';
 import {getTodoService} from '../../../utils/execution/mcpToolsManager.js';
 import {CompanionSprite} from '../../../buddy/CompanionSprite.js';
 import type {ActiveBusyKind} from './statusVerbs.js';
@@ -307,6 +311,31 @@ const ChatFooter = React.memo(function ChatFooter(props: ChatFooterProps) {
 			clearTimeout(timeoutId);
 		};
 	}, [copyStatusMessage]);
+
+	// 全屏 TUI 鼠标拖拽选中消息后自动复制，复用状态栏的复制提示。
+	useEffect(() => {
+		const handleSelectionCopy = (result: SelectionCopyResult) => {
+			setCopyStatusMessage(
+				result.success
+					? {
+							text: `✔ ${t.chatScreen.selectionCopySuccess}`,
+							timestamp: Date.now(),
+					  }
+					: {
+							text: `✖ ${t.chatScreen.selectionCopyFailedPrefix}: ${
+								result.error ?? 'Unknown error'
+							}`,
+							isError: true,
+							timestamp: Date.now(),
+					  },
+			);
+		};
+
+		selectionCopyEvents.onCopyResult(handleSelectionCopy);
+		return () => {
+			selectionCopyEvents.offCopyResult(handleSelectionCopy);
+		};
+	}, [t]);
 
 	// 统一处理：ChatFooter 内部会把 ChatInput 替换为 ReviewCommitPanel / IdeSelectPanel
 	// 这两类面板（见下方条件渲染）。这些面板打开时 footer 整体仍在渲染，

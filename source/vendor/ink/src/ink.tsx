@@ -21,8 +21,10 @@ import {
 	LEAVE_FULLSCREEN_SEQUENCE,
 	buildFullScreenFrame,
 	createFullScreenFrameState,
+	getFullScreenSelectionText as extractFullScreenSelectionText,
 	registerFullScreenController,
 	type FullScreenFrameState,
+	type FullScreenSelection,
 } from './fullscreen.js';
 
 const noop = () => {};
@@ -59,6 +61,26 @@ export function isFullScreenActive(
 	stdout: NodeJS.WriteStream = process.stdout,
 ): boolean {
 	return instances.get(stdout)?.isFullScreen ?? false;
+}
+
+/**
+ * Set (or clear with `undefined`) the in-app text selection painted on top
+ * of the full-screen frame. No-op in inline mode.
+ */
+export function setFullScreenSelection(
+	selection: FullScreenSelection | undefined,
+	stdout: NodeJS.WriteStream = process.stdout,
+): void {
+	instances.get(stdout)?.setFullScreenSelection(selection);
+}
+
+/**
+ * Plain text covered by the current full-screen selection ('' if none).
+ */
+export function getFullScreenSelectionText(
+	stdout: NodeJS.WriteStream = process.stdout,
+): string {
+	return instances.get(stdout)?.getFullScreenSelectionText() ?? '';
 }
 
 export type Options = {
@@ -104,6 +126,7 @@ export default class Ink {
 	private cursorRegistration?: CursorRegistration;
 	isFullScreen = false;
 	private fullScreenFrame: FullScreenFrameState = createFullScreenFrameState();
+	private lastFullScreenCursor: {x: number; y: number} | undefined;
 
 	constructor(options: Options) {
 		autoBind(this);
@@ -181,6 +204,8 @@ export default class Ink {
 	resized = () => {
 		if (this.isFullScreen) {
 			this.fullScreenFrame.needsClear = true;
+			// Screen coordinates are meaningless after a resize.
+			this.fullScreenFrame.selection = undefined;
 		}
 
 		this.calculateLayout();
@@ -255,6 +280,32 @@ export default class Ink {
 		this.onRender();
 	};
 
+	setFullScreenSelection = (
+		selection: FullScreenSelection | undefined,
+	): void => {
+		if (!this.isFullScreen) {
+			return;
+		}
+
+		const previous = this.fullScreenFrame.selection;
+		if (!previous && !selection) {
+			return;
+		}
+
+		this.fullScreenFrame.selection = selection;
+		// Repaint immediately from the last frame: the selection is a pure
+		// overlay, no React render / layout is needed.
+		this.renderFullScreen(this.lastOutput, this.lastFullScreenCursor);
+	};
+
+	getFullScreenSelectionText = (): string => {
+		if (!this.isFullScreen) {
+			return '';
+		}
+
+		return extractFullScreenSelectionText(this.fullScreenFrame);
+	};
+
 	private renderFullScreen(
 		output: string,
 		cursor: {x: number; y: number} | undefined,
@@ -271,6 +322,7 @@ export default class Ink {
 		}
 
 		this.lastOutput = output;
+		this.lastFullScreenCursor = cursor;
 	}
 
 	resolveExitPromise: () => void = () => {};

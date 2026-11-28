@@ -5,8 +5,16 @@ import React, {
 	useReducer,
 	useRef,
 } from 'react';
-import {Box, Text, useInput, useMouse} from 'ink';
-import type {DOMElement, MouseEvent} from 'ink';
+import {
+	Box,
+	Text,
+	useInput,
+	useMouse,
+	useStdout,
+	setFullScreenSelection,
+	getFullScreenSelectionText,
+} from 'ink';
+import type {DOMElement, MouseEvent, FullScreenPoint} from 'ink';
 
 /**
  * Lines scrolled per mouse wheel notch.
@@ -59,6 +67,13 @@ type Props<T extends object> = {
 	readonly mouseActive?: boolean;
 	readonly thumbColor?: string;
 	readonly trackColor?: string;
+	/**
+	 * Called with the selected plain text when the user finishes a mouse
+	 * drag selection inside the viewport. Mouse tracking disables the
+	 * terminal's native selection in full-screen mode, so selection is
+	 * implemented in-app (highlight painted by Ink).
+	 */
+	readonly onSelectionCopy?: (text: string) => void;
 };
 
 type RenderInfo<T> = {
@@ -74,6 +89,19 @@ type ScrollbarGeometry = {
 	x: number;
 	y: number;
 	height: number;
+};
+
+type ViewportGeometry = {
+	left: number;
+	top: number;
+	width: number;
+	height: number;
+};
+
+type SelectionDrag = {
+	anchor: FullScreenPoint;
+	focus: FullScreenPoint;
+	moved: boolean;
 };
 
 const clamp = (value: number, min: number, max: number) =>
@@ -190,8 +218,10 @@ export default function VirtualScrollView<T extends object>({
 	mouseActive = true,
 	thumbColor,
 	trackColor,
+	onSelectionCopy,
 }: Props<T>) {
 	const [, forceUpdate] = useReducer((value: number) => value + 1, 0);
+	const {stdout} = useStdout();
 
 	const viewportRef = useRef<DOMElement | null>(null);
 	const innerRef = useRef<DOMElement | null>(null);
@@ -210,6 +240,16 @@ export default function VirtualScrollView<T extends object>({
 	const maxScrollRef = useRef(0);
 	const draggingRef = useRef(false);
 	const geometryRef = useRef<ScrollbarGeometry>({x: -1, y: -1, height: 0});
+	const viewportGeometryRef = useRef<ViewportGeometry>({
+		left: 0,
+		top: 0,
+		width: 0,
+		height: 0,
+	});
+	const selectionDragRef = useRef<SelectionDrag | null>(null);
+	const hasSelectionRef = useRef(false);
+	const onSelectionCopyRef = useRef(onSelectionCopy);
+	onSelectionCopyRef.current = onSelectionCopy;
 	const remeasurePassesRef = useRef(0);
 	const renderInfoRef = useRef<RenderInfo<T>>({
 		start: 0,
@@ -369,6 +409,17 @@ export default function VirtualScrollView<T extends object>({
 			};
 		}
 
+		const viewport = viewportRef.current;
+		if (viewport?.yogaNode) {
+			const position = getAbsolutePosition(viewport);
+			viewportGeometryRef.current = {
+				left: Math.round(position.x),
+				top: Math.round(position.y),
+				width: Math.round(viewport.yogaNode.getComputedWidth()),
+				height: viewportHeightRef.current,
+			};
+		}
+
 		return changed;
 	}, []);
 
@@ -438,8 +489,57 @@ export default function VirtualScrollView<T extends object>({
 		[scrollTo],
 	);
 
+	// ---- Text selection ----------------------------------------------------
+	// Full-screen mode enables terminal mouse tracking (wheel / scrollbar),
+	// which disables the terminal's native text selection. Selection is
+	// therefore implemented in-app: drag inside the viewport to select,
+	// releasing the button copies the text. Ink paints the highlight as an
+	// overlay on the last frame and extracts the text from it.
+	const clearSelection = useCallback(() => {
+		selectionDragRef.current = null;
+		if (hasSelectionRef.current) {
+			hasSelectionRef.current = false;
+			setFullScreenSelection(undefined, stdout);
+		}
+	}, [stdout]);
+
+	const applySelection = useCallback(
+		(drag: SelectionDrag) => {
+			const viewport = viewportGeometryRef.current;
+			hasSelectionRef.current = true;
+			setFullScreenSelection(
+				{
+					anchor: drag.anchor,
+					focus: drag.focus,
+					bounds: {
+						left: viewport.left,
+						top: viewport.top,
+						right: viewport.left + viewport.width,
+						bottom: viewport.top + viewport.height,
+					},
+				},
+				stdout,
+			);
+		},
+		[stdout],
+	);
+
+	const isInsideViewport = (column: number, row: number) => {
+		const viewport = viewportGeometryRef.current;
+		return (
+			viewport.width > 0 &&
+			viewport.height > 0 &&
+			column >= viewport.left &&
+			column < viewport.left + viewport.width &&
+			row >= viewport.top &&
+			row < viewport.top + viewport.height
+		);
+	};
+
 	useInput(
 		(_input, key) => {
+			// Any key press dismisses a visible selection highlight.
+			clearSelection();
 			const page = Math.max(1, viewportHeightRef.current - 1);
 			if (key.pageUp) {
 				scrollBy(-page);
@@ -452,23 +552,32 @@ export default function VirtualScrollView<T extends object>({
 
 	useMouse(
 		(event: MouseEvent) => {
+			const column = event.x - 1;
+			const row = event.y - 1;
+
 			switch (event.action) {
 				case 'wheelUp': {
+					// Screen-based selection would point at different text
+					// after scrolling, so drop it.
+					clearSelection();
 					scrollBy(-WHEEL_STEP);
 					break;
 				}
 
 				case 'wheelDown': {
+					clearSelection();
 					scrollBy(WHEEL_STEP);
 					break;
 				}
 
 				case 'press': {
+					clearSelection();
+					if (event.button !== 'left') {
+						break;
+					}
+
 					const geometry = geometryRef.current;
-					const column = event.x - 1;
-					const row = event.y - 1;
 					if (
-						event.button === 'left' &&
 						column >= geometry.x - 1 &&
 						column <= geometry.x &&
 						row >= geometry.y &&
@@ -476,6 +585,15 @@ export default function VirtualScrollView<T extends object>({
 					) {
 						draggingRef.current = true;
 						scrollToRow(row);
+						break;
+					}
+
+					if (isInsideViewport(column, row)) {
+						selectionDragRef.current = {
+							anchor: {x: column, y: row},
+							focus: {x: column, y: row},
+							moved: false,
+						};
 					}
 
 					break;
@@ -483,7 +601,19 @@ export default function VirtualScrollView<T extends object>({
 
 				case 'drag': {
 					if (draggingRef.current) {
-						scrollToRow(event.y - 1);
+						scrollToRow(row);
+						break;
+					}
+
+					const drag = selectionDragRef.current;
+					if (drag) {
+						if (drag.focus.x === column && drag.focus.y === row) {
+							break;
+						}
+
+						drag.focus = {x: column, y: row};
+						drag.moved = true;
+						applySelection(drag);
 					}
 
 					break;
@@ -491,6 +621,19 @@ export default function VirtualScrollView<T extends object>({
 
 				case 'release': {
 					draggingRef.current = false;
+					const drag = selectionDragRef.current;
+					selectionDragRef.current = null;
+					if (!drag?.moved) {
+						// Plain click: nothing selected.
+						clearSelection();
+						break;
+					}
+
+					const text = getFullScreenSelectionText(stdout);
+					if (text.trim().length > 0) {
+						onSelectionCopyRef.current?.(text);
+					}
+
 					break;
 				}
 
@@ -505,8 +648,12 @@ export default function VirtualScrollView<T extends object>({
 	useEffect(() => {
 		if (!mouseActive) {
 			draggingRef.current = false;
+			clearSelection();
 		}
-	}, [mouseActive]);
+	}, [mouseActive, clearSelection]);
+
+	// Never leave a highlight behind when the view goes away.
+	useEffect(() => clearSelection, [clearSelection]);
 
 	const contentWidth = Math.max(1, width - 1);
 

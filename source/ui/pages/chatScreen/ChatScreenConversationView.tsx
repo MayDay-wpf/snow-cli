@@ -22,6 +22,8 @@ import type {HookStatusEvent} from '../../../utils/execution/hookStatusEvents.js
 import {CompressionStatus} from '../../components/compression/CompressionStatus.js';
 import type {CompressionStatus as CompressionStatusType} from '../../components/compression/CompressionStatus.js';
 import type {ThinkDisplayMode} from '../../../utils/config/themeConfig.js';
+import {copyToClipboard} from '../../../utils/core/clipboard.js';
+import {selectionCopyEvents} from '../../../utils/events/selectionCopyEvents.js';
 import type {HookErrorDetails} from '../../../utils/execution/hookResultInterpreter.js';
 import type {
 	BashSensitiveCommandState,
@@ -166,6 +168,25 @@ export default function ChatScreenConversationView({
 		(message: Message) => estimateMessageHeight(message, contentWidth),
 		[contentWidth],
 	);
+
+	// Full-screen mouse selection: copy the selected text and report the
+	// result to the status line (ChatFooter listens to selectionCopyEvents).
+	const handleSelectionCopy = useCallback((text: string) => {
+		void copyToClipboard(text)
+			.then(() => {
+				selectionCopyEvents.emitCopyResult({
+					success: true,
+					length: text.length,
+				});
+			})
+			.catch((error: unknown) => {
+				selectionCopyEvents.emitCopyResult({
+					success: false,
+					length: 0,
+					error: error instanceof Error ? error.message : String(error),
+				});
+			});
+	}, []);
 
 	// Jump back to the bottom whenever the user sends a new message or an
 	// interactive prompt appears; otherwise keep the user's scroll position.
@@ -377,6 +398,7 @@ export default function ChatScreenConversationView({
 				keyboardActive={scrollKeyboardActive}
 				thumbColor={theme.colors.menuInfo}
 				trackColor={theme.colors.menuSecondary}
+				onSelectionCopy={handleSelectionCopy}
 			/>
 		</Box>
 	);

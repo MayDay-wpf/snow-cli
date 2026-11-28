@@ -1111,7 +1111,7 @@ export const en: TranslationKeys = {
 			},
 			tuiMode: {
 				fullscreen:
-					'TUI mode: Full-screen (mouse wheel / PageUp / PageDown to scroll, hold Shift to select text)',
+					'TUI mode: Full-screen (mouse wheel / PageUp / PageDown to scroll, drag to select messages and copy automatically)',
 				classic: 'TUI mode: Classic',
 				statusFullscreen: 'TUI mode: Full-screen',
 				statusClassic: 'TUI mode: Classic',
@@ -1823,6 +1823,8 @@ export const en: TranslationKeys = {
 		statusPaused: 'Paused - use /continue to resume or ESC to interrupt',
 		inputCopySuccess: 'Input content copied to clipboard',
 		inputCopyFailedPrefix: 'Failed to copy input content',
+		selectionCopySuccess: 'Selection copied to clipboard',
+		selectionCopyFailedPrefix: 'Failed to copy selection',
 		// Profile switch
 		profileCurrent: 'Profile',
 		profileSwitchHint: 'switch',

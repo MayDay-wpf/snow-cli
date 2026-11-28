@@ -1610,6 +1610,8 @@ export type TranslationKeys = {
 		statusPaused: string;
 		inputCopySuccess: string;
 		inputCopyFailedPrefix: string;
+		selectionCopySuccess: string;
+		selectionCopyFailedPrefix: string;
 		// Profile switch
 		profileCurrent: string;
 		profileSwitchHint: string;
