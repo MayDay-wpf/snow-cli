@@ -131,8 +131,10 @@ jobs:
 
             ### What's New
 
-            - add Snow AI Router support with channel selection and OAuth integration
-            - add "Still let me confirm when rejected" option for sensitive commands; rejected decisions now prompt for confirmation instead of ending the session
+            - add full-screen TUI mode for the chat screen: use `/tui` to toggle between classic inline and full-screen rendering (`/tui fullscreen|classic|status`), with mouse-wheel scrolling, PageUp/PageDown navigation, mouse event support and the choice persisted across sessions
+            - add text selection and copy in full-screen TUI: drag to select conversation content and copy it to the clipboard automatically, with success/failure feedback in the status bar
+            - add paged conversation rendering: only the newest page of messages is rendered and earlier pages load when scrolling to the top, keeping long sessions responsive and memory usage bounded
+            - optimize user message counting so streaming updates no longer rescan the entire history when deciding whether to stick to the bottom
 
             ### Installation
             ```bash
