@@ -74,6 +74,23 @@ type Props<T extends object> = {
 	 * implemented in-app (highlight painted by Ink).
 	 */
 	readonly onSelectionCopy?: (text: string) => void;
+	/**
+	 * True when older items exist above the loaded window. Scrolling to the
+	 * top asks the parent for another page.
+	 */
+	readonly hasMoreBefore?: boolean;
+	/**
+	 * True while the parent is fetching the previous page. Guards repeated
+	 * triggers for asynchronous loaders.
+	 */
+	readonly loadingBefore?: boolean;
+	readonly onLoadMoreBefore?: () => void;
+	/**
+	 * Notifies when the view leaves / returns to the bottom sticky state.
+	 * The paged conversation uses this to freeze the loaded window while the
+	 * user reads history and to drop it again at the bottom.
+	 */
+	readonly onStickyChange?: (sticky: boolean) => void;
 };
 
 type RenderInfo<T> = {
@@ -102,6 +119,12 @@ type SelectionDrag = {
 	anchor: FullScreenPoint;
 	focus: FullScreenPoint;
 	moved: boolean;
+};
+
+type LayoutSnapshot<T> = {
+	items: readonly T[];
+	anchorItem: T | undefined;
+	anchorOffset: number;
 };
 
 const clamp = (value: number, min: number, max: number) =>
@@ -219,6 +242,10 @@ export default function VirtualScrollView<T extends object>({
 	thumbColor,
 	trackColor,
 	onSelectionCopy,
+	hasMoreBefore = false,
+	loadingBefore = false,
+	onLoadMoreBefore,
+	onStickyChange,
 }: Props<T>) {
 	const [, forceUpdate] = useReducer((value: number) => value + 1, 0);
 	const {stdout} = useStdout();
@@ -237,6 +264,11 @@ export default function VirtualScrollView<T extends object>({
 	const footerHeightRef = useRef(0);
 	const scrollTopRef = useRef(0);
 	const stickyRef = useRef(true);
+	/**
+	 * True after the user manually scrolled away from the bottom. While set,
+	 * content growth/shrink must not re-attach the viewport to the bottom.
+	 */
+	const holdPagingRef = useRef(false);
 	const maxScrollRef = useRef(0);
 	const draggingRef = useRef(false);
 	const geometryRef = useRef<ScrollbarGeometry>({x: -1, y: -1, height: 0});
@@ -250,6 +282,21 @@ export default function VirtualScrollView<T extends object>({
 	const hasSelectionRef = useRef(false);
 	const onSelectionCopyRef = useRef(onSelectionCopy);
 	onSelectionCopyRef.current = onSelectionCopy;
+	const onLoadMoreBeforeRef = useRef(onLoadMoreBefore);
+	onLoadMoreBeforeRef.current = onLoadMoreBefore;
+	const hasMoreBeforeRef = useRef(hasMoreBefore);
+	hasMoreBeforeRef.current = hasMoreBefore;
+	const loadingBeforeRef = useRef(loadingBefore);
+	loadingBeforeRef.current = loadingBefore;
+	const onStickyChangeRef = useRef(onStickyChange);
+	onStickyChangeRef.current = onStickyChange;
+	const canLoadMoreRef = useRef(true);
+	const pendingLoadItemCountRef = useRef<number | null>(null);
+	const itemCountRef = useRef(items.length);
+	itemCountRef.current = items.length;
+	const layoutSnapshotRef = useRef<LayoutSnapshot<T> | null>(null);
+	const itemKeysRef = useRef(new WeakMap<T, number>());
+	const nextItemKeyRef = useRef(0);
 	const remeasurePassesRef = useRef(0);
 	const renderInfoRef = useRef<RenderInfo<T>>({
 		start: 0,
@@ -261,7 +308,8 @@ export default function VirtualScrollView<T extends object>({
 	});
 
 	// Width / display mode changes invalidate every measured height.
-	if (layoutKeyRef.current !== layoutKey) {
+	const layoutChanged = layoutKeyRef.current !== layoutKey;
+	if (layoutChanged) {
 		layoutKeyRef.current = layoutKey;
 		heightCacheRef.current = new WeakMap();
 		estimateCacheRef.current = new WeakMap();
@@ -271,6 +319,7 @@ export default function VirtualScrollView<T extends object>({
 	if (stickKeyRef.current !== stickToBottomKey) {
 		stickKeyRef.current = stickToBottomKey;
 		stickyRef.current = true;
+		holdPagingRef.current = false;
 	}
 
 	// ---- Layout computation ------------------------------------------------
@@ -303,14 +352,50 @@ export default function VirtualScrollView<T extends object>({
 	const hasFooter = footer !== undefined && footer !== null;
 	const contentHeight = total + (hasFooter ? footerHeightRef.current : 0);
 	const maxScroll = Math.max(0, contentHeight - viewportHeight);
-	if (!stickyRef.current && scrollTopRef.current >= maxScroll) {
+	// A shrink can clamp the old position to the bottom. Do not re-attach to
+	// the bottom while the user is reading history.
+	if (
+		!stickyRef.current &&
+		!holdPagingRef.current &&
+		scrollTopRef.current >= maxScroll
+	) {
 		stickyRef.current = true;
 	}
 
-	const sticky = stickyRef.current;
-	const scrollTop = sticky
+	let sticky = stickyRef.current;
+	let scrollTop = sticky
 		? maxScroll
 		: clamp(scrollTopRef.current, 0, maxScroll);
+
+	// Prepending a page must not move the text the user is looking at. Keep
+	// the previously first visible item at the same offset inside the
+	// viewport by adding the height of everything inserted before it.
+	const previousLayout = layoutSnapshotRef.current;
+	if (
+		!sticky &&
+		!layoutChanged &&
+		previousLayout &&
+		previousLayout.items !== items &&
+		previousLayout.anchorItem !== undefined
+	) {
+		const anchorIndex = items.indexOf(previousLayout.anchorItem);
+		if (anchorIndex >= 0) {
+			scrollTop = clamp(
+				offsets[anchorIndex]! + previousLayout.anchorOffset,
+				0,
+				maxScroll,
+			);
+		}
+	}
+
+	// While the user is reading history (holdPaging), keep the position even
+	// if the content no longer overflows the viewport.
+	if (!sticky && scrollTop >= maxScroll && !holdPagingRef.current) {
+		sticky = true;
+		scrollTop = maxScroll;
+	}
+
+	stickyRef.current = sticky;
 	scrollTopRef.current = scrollTop;
 	maxScrollRef.current = maxScroll;
 
@@ -329,6 +414,29 @@ export default function VirtualScrollView<T extends object>({
 	}
 
 	const firstVisible = findItemAt(offsets, count, scrollTop);
+
+	// Remember where the viewport starts so a prepended page can be offset
+	// out in the next layout pass (see the anchor adjustment above).
+	const anchorItem = firstVisible < count ? items[firstVisible] : undefined;
+	layoutSnapshotRef.current = {
+		items,
+		anchorItem,
+		anchorOffset:
+			anchorItem !== undefined ? scrollTop - offsets[firstVisible]! : 0,
+	};
+
+	// Re-arm the top loader once the loaded page has been applied, the
+	// viewport moved away from the top, or there is nothing left to load.
+	// Item count comparison is required because a short conversation can
+	// stay at scrollTop 0 even after a page was prepended.
+	const loadApplied =
+		pendingLoadItemCountRef.current !== null &&
+		pendingLoadItemCountRef.current !== count;
+	if (!hasMoreBefore || loadApplied || scrollTop > 0) {
+		pendingLoadItemCountRef.current = null;
+		canLoadMoreRef.current = true;
+	}
+
 	// Sticky + overflowing: anchor the content to the viewport bottom with
 	// flex-end. Bottom alignment then stays exact even while live content
 	// (footer) changes height between measurements.
@@ -448,19 +556,64 @@ export default function VirtualScrollView<T extends object>({
 		};
 	}, [measure]);
 
+	// Let the paged conversation freeze / release its loaded window when the
+	// user leaves / returns to the bottom.
+	useEffect(() => {
+		onStickyChangeRef.current?.(sticky);
+	}, [sticky]);
+
 	// ---- Scrolling ---------------------------------------------------------
-	const scrollTo = useCallback((target: number) => {
-		const max = maxScrollRef.current;
-		const next = clamp(Math.round(target), 0, max);
-		const nextSticky = next >= max;
-		if (next === scrollTopRef.current && nextSticky === stickyRef.current) {
+	const requestMoreBefore = useCallback(() => {
+		if (!hasMoreBeforeRef.current || loadingBeforeRef.current) {
 			return;
 		}
 
-		stickyRef.current = nextSticky;
-		scrollTopRef.current = next;
-		forceUpdate();
+		if (!canLoadMoreRef.current) {
+			return;
+		}
+
+		canLoadMoreRef.current = false;
+		pendingLoadItemCountRef.current = itemCountRef.current;
+		onLoadMoreBeforeRef.current?.();
 	}, []);
+
+	const scrollTo = useCallback(
+		(target: number) => {
+			const max = maxScrollRef.current;
+			const next = clamp(Math.round(target), 0, max);
+			const current = stickyRef.current
+				? maxScrollRef.current
+				: scrollTopRef.current;
+			const wantsEarlier = next <= 0 && hasMoreBeforeRef.current;
+
+			// At the top of the loaded window the user is reading history, not
+			// following the bottom, even if the current window does not
+			// overflow the viewport yet.
+			const nextSticky = next >= max && !wantsEarlier;
+
+			if (next < current || wantsEarlier) {
+				holdPagingRef.current = true;
+			}
+
+			if (nextSticky) {
+				holdPagingRef.current = false;
+			}
+
+			// Commit the detached state before asking the parent for a page.
+			// Otherwise a synchronous page load can render while this view
+			// still reports sticky=true and immediately reset the window.
+			if (next !== scrollTopRef.current || nextSticky !== stickyRef.current) {
+				stickyRef.current = nextSticky;
+				scrollTopRef.current = next;
+				forceUpdate();
+			}
+
+			if (wantsEarlier) {
+				requestMoreBefore();
+			}
+		},
+		[requestMoreBefore],
+	);
 
 	const scrollBy = useCallback(
 		(delta: number) => {
@@ -657,6 +810,20 @@ export default function VirtualScrollView<T extends object>({
 
 	const contentWidth = Math.max(1, width - 1);
 
+	// Stable React keys keep visible rows mounted when an older page is
+	// prepended (index-based keys would remount every row on every page load).
+	const getItemKey = (item: T): number => {
+		const keys = itemKeysRef.current;
+		let itemKey = keys.get(item);
+		if (itemKey === undefined) {
+			itemKey = nextItemKeyRef.current;
+			nextItemKeyRef.current += 1;
+			keys.set(item, itemKey);
+		}
+
+		return itemKey;
+	};
+
 	return (
 		<Box
 			ref={rowRef}
@@ -685,7 +852,7 @@ export default function VirtualScrollView<T extends object>({
 				>
 					{visibleItems.map((item, k) => (
 						<Box
-							key={start + k}
+							key={`item-${getItemKey(item)}`}
 							flexDirection="column"
 							flexShrink={0}
 							width={contentWidth}

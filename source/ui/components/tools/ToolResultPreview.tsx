@@ -18,6 +18,36 @@ function removeAnsiCodes(text: string): string {
 }
 
 /**
+ * Collapse leading / trailing / consecutive blank lines for display only.
+ * Terminal output can legitimately contain large blank runs (for example an
+ * assertion value printed with an empty frame), but rendering all of them
+ * wastes most of the viewport. The underlying result data is not modified.
+ */
+export function collapseBlankLines(lines: string[]): string[] {
+	const result: string[] = [];
+	let previousWasBlank = true;
+
+	for (const line of lines) {
+		const isBlank = removeAnsiCodes(line).trim() === '';
+		if (isBlank && previousWasBlank) {
+			continue;
+		}
+
+		result.push(isBlank ? '' : line);
+		previousWasBlank = isBlank;
+	}
+
+	while (
+		result.length > 0 &&
+		removeAnsiCodes(result[result.length - 1]!).trim() === ''
+	) {
+		result.pop();
+	}
+
+	return result;
+}
+
+/**
  * Extract a brief summary string from a tool result for compact display mode.
  * Returns null if no meaningful summary can be extracted.
  * This is a pure function (no React/Ink dependency) so it can be used outside render.
@@ -257,12 +287,16 @@ function renderTerminalExecutePreview(
 	theme: Theme,
 ) {
 	const hasError = data.exitCode !== 0;
-	const hasStdout = data.stdout && data.stdout.trim();
-	const hasStderr = data.stderr && data.stderr.trim();
+	const stdoutLines = data.stdout
+		? collapseBlankLines(data.stdout.split('\n'))
+		: [];
+	const stderrLines = data.stderr
+		? collapseBlankLines(data.stderr.split('\n'))
+		: [];
+	const hasStdout = stdoutLines.length > 0;
+	const hasStderr = stderrLines.length > 0;
 
-	const sliceLines = (text: string | undefined, limit: number) => {
-		if (!text) return {lines: [] as string[], truncated: false};
-		const lines = text.split('\n');
+	const sliceLines = (lines: string[], limit: number) => {
 		if (lines.length <= limit) return {lines, truncated: false};
 		return {lines: lines.slice(0, limit), truncated: true};
 	};
@@ -276,8 +310,8 @@ function renderTerminalExecutePreview(
 	// 对于子代理内部的 terminal-execute：需要展示可读的执行结果（stdout/stderr/exitCode）
 	// 但要限制行数，避免刷屏
 	if (isSubAgentInternal) {
-		const stdoutPreview = sliceLines(data.stdout, maxLines);
-		const stderrPreview = sliceLines(data.stderr, maxLines);
+		const stdoutPreview = sliceLines(stdoutLines, maxLines);
+		const stderrPreview = sliceLines(stderrLines, maxLines);
 
 		return (
 			<Box flexDirection="column" marginLeft={2}>
@@ -385,7 +419,7 @@ function renderTerminalExecutePreview(
 						├─ stdout:
 					</Text>
 					<Box marginLeft={2} flexDirection="column">
-						{data.stdout.split('\n').map((line: string, idx: number) => (
+						{stdoutLines.map((line: string, idx: number) => (
 							<Text key={idx} color={theme.colors.text}>
 								{removeAnsiCodes(line)}
 							</Text>
@@ -426,7 +460,7 @@ function renderTerminalExecutePreview(
 						├─ stdout:
 					</Text>
 					<Box marginLeft={2} flexDirection="column">
-						{data.stdout.split('\n').map((line: string, idx: number) => (
+						{stdoutLines.map((line: string, idx: number) => (
 							<Text key={idx} color={theme.colors.warning}>
 								{removeAnsiCodes(line)}
 							</Text>
@@ -442,7 +476,7 @@ function renderTerminalExecutePreview(
 						├─ stderr:
 					</Text>
 					<Box marginLeft={2} flexDirection="column">
-						{data.stderr.split('\n').map((line: string, idx: number) => (
+						{stderrLines.map((line: string, idx: number) => (
 							<Text key={idx} color={theme.colors.error}>
 								{removeAnsiCodes(line)}
 							</Text>
