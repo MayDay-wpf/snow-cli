@@ -48,3 +48,13 @@ export function getPackageVersion(): string {
 export function getVersionHeader(): string {
 	return `v${getPackageVersion()}`;
 }
+
+/**
+ * Get the default User-Agent for outgoing HTTP requests.
+ *
+ * Custom request headers can override this value; callers that merge custom
+ * headers must keep their User-Agent (in any casing) instead of this default.
+ */
+export function getDefaultUserAgent(): string {
+	return `snow-cli/${getPackageVersion()}`;
+}

@@ -1,5 +1,6 @@
 import {getProxyConfig, sanitizeProxyHost} from '../config/proxyConfig.js';
 import {Agent, ProxyAgent, setGlobalDispatcher} from 'undici';
+import {getDefaultUserAgent} from './version.js';
 
 let globalProxyInitialized = false;
 let directAgent: Agent | undefined;
@@ -167,27 +168,76 @@ export function createProxyAgent(
 	}
 }
 
+/** 检查 headers 中是否已有 User-Agent（大小写不敏感），用于保证自定义请求头优先。 */
+function hasUserAgentHeader(headers: RequestInit['headers']): boolean {
+	if (!headers) {
+		return false;
+	}
+
+	if (headers instanceof Headers) {
+		return headers.has('User-Agent');
+	}
+
+	if (Array.isArray(headers)) {
+		return headers.some(([name]) => name.toLowerCase() === 'user-agent');
+	}
+
+	return Object.keys(headers).some(name => name.toLowerCase() === 'user-agent');
+}
+
+/** 在未显式提供 User-Agent 时注入 Snow CLI 默认 UA；自定义 UA 原样保留。 */
+function withDefaultUserAgent(
+	headers: RequestInit['headers'],
+): RequestInit['headers'] {
+	if (hasUserAgentHeader(headers)) {
+		return headers;
+	}
+
+	const userAgent = getDefaultUserAgent();
+	if (!headers) {
+		return {'User-Agent': userAgent};
+	}
+
+	if (headers instanceof Headers) {
+		const next = new Headers(headers);
+		next.set('User-Agent', userAgent);
+		return next;
+	}
+
+	if (Array.isArray(headers)) {
+		return [...headers, ['User-Agent', userAgent]];
+	}
+
+	return {...headers, 'User-Agent': userAgent};
+}
+
 /**
  * 为 fetch 请求添加代理支持
  * 使用 undici 的 dispatcher 选项（Node.js 原生 fetch 支持）
+ * 未显式提供 User-Agent 时注入 Snow CLI 默认 UA，自定义请求头优先。
  * @param url - 请求 URL
  * @param options - fetch 选项
- * @returns 添加了代理支持的 fetch 选项
+ * @returns 添加了代理支持与默认 UA 的 fetch 选项
  */
 export function addProxyToFetchOptions(
 	url: string,
 	options: RequestInit = {},
 ): RequestInit {
+	const optionsWithUserAgent: RequestInit = {
+		...options,
+		headers: withDefaultUserAgent(options.headers),
+	};
+
 	const agent = createProxyAgent(url);
 
 	if (!agent) {
-		return options;
+		return optionsWithUserAgent;
 	}
 
 	// 使用 undici 的 dispatcher 选项
 	// Node.js 原生 fetch 基于 undici，支持 dispatcher
 	return {
-		...options,
+		...optionsWithUserAgent,
 		// @ts-expect-error - Node.js fetch 支持 dispatcher 选项，但 TypeScript 类型定义中没有
 		dispatcher: agent,
 	};
