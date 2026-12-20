@@ -2,7 +2,7 @@
 	"name": "snow-ai",
 	"version": "0.9.21",
 	"description": "Agentic coding in your terminal",
-	"license": "MIT",
+	"license": "SEE LICENSE IN LICENSE",
 	"bin": {
 		"snow": "bundle/cli.mjs"
 	},
