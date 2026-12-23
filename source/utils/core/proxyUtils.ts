@@ -81,10 +81,145 @@ export function isLocalOrPrivateHost(host: string): boolean {
 	);
 }
 
-/** 判断 URL 是否应绕过应用代理。无法解析的 URL 默认仍使用代理。 */
+/** 默认端口映射：NO_PROXY 条目未指定端口时按协议默认端口比较。 */
+const DEFAULT_PROTOCOL_PORTS: Record<string, number> = {
+	'http:': 80,
+	'https:': 443,
+	'ws:': 80,
+	'wss:': 443,
+};
+
+interface NoProxyRule {
+	hostname: string;
+	port: number;
+	allowAll: boolean;
+	subdomainsOnly: boolean;
+}
+
+/** 规范化主机名：小写、去掉 IPv6 方括号与末尾的点。 */
+function normalizeProxyHostname(hostname: string): string {
+	return hostname
+		.trim()
+		.toLowerCase()
+		.replace(/^\[|\]$/g, '')
+		.replace(/\.$/, '');
+}
+
+/**
+ * 解析单条 NO_PROXY 规则。
+ * 支持 `*`、`domain`、`.domain`、`*.domain`、`host:port`、`[ipv6]:port`
+ * 以及带协议前缀的条目（协议与路径会被忽略）。
+ */
+function parseNoProxyRule(rawEntry: string): NoProxyRule | undefined {
+	let entry = rawEntry.trim().toLowerCase();
+	if (!entry) {
+		return undefined;
+	}
+
+	if (entry === '*') {
+		return {hostname: '', port: 0, allowAll: true, subdomainsOnly: false};
+	}
+
+	// 容忍 `http://host:port` 这类条目，去掉协议与路径部分。
+	entry = entry.replace(/^[a-z][a-z0-9+.-]*:\/\//, '');
+	const pathIndex = entry.indexOf('/');
+	if (pathIndex !== -1) {
+		entry = entry.slice(0, pathIndex);
+	}
+
+	let hostname = entry;
+	let port = 0;
+
+	if (entry.startsWith('[')) {
+		const closingIndex = entry.indexOf(']');
+		if (closingIndex === -1) {
+			return undefined;
+		}
+
+		hostname = entry.slice(1, closingIndex);
+		const portPart = entry.slice(closingIndex + 1);
+		if (portPart.startsWith(':') && /^\d+$/.test(portPart.slice(1))) {
+			port = Number.parseInt(portPart.slice(1), 10);
+		}
+	} else {
+		const colonIndex = entry.indexOf(':');
+		if (colonIndex !== -1 && colonIndex === entry.lastIndexOf(':')) {
+			const portPart = entry.slice(colonIndex + 1);
+			if (/^\d+$/.test(portPart)) {
+				hostname = entry.slice(0, colonIndex);
+				port = Number.parseInt(portPart, 10);
+			}
+		}
+	}
+
+	let subdomainsOnly = false;
+	if (hostname.startsWith('*.')) {
+		subdomainsOnly = true;
+		hostname = hostname.slice(2);
+	} else {
+		hostname = hostname.replace(/^\.+/, '');
+	}
+
+	if (!hostname) {
+		return undefined;
+	}
+
+	return {hostname, port, allowAll: false, subdomainsOnly};
+}
+
+/** 判断主机与端口是否命中单条 NO_PROXY 规则。 */
+function matchesNoProxyRule(
+	hostname: string,
+	port: number,
+	rule: NoProxyRule,
+): boolean {
+	if (rule.allowAll) {
+		return true;
+	}
+
+	if (rule.port !== 0 && rule.port !== port) {
+		return false;
+	}
+
+	if (hostname === rule.hostname) {
+		return !rule.subdomainsOnly;
+	}
+
+	return hostname.endsWith(`.${rule.hostname}`);
+}
+
+/** 解析 NO_PROXY / no_proxy 环境变量，判断目标 URL 是否命中白名单。 */
+function matchesNoProxy(targetUrl: URL): boolean {
+	const noProxy = process.env['no_proxy'] || process.env['NO_PROXY'];
+	if (!noProxy) {
+		return false;
+	}
+
+	const hostname = normalizeProxyHostname(targetUrl.hostname);
+	const parsedPort = Number.parseInt(targetUrl.port, 10);
+	const port = Number.isNaN(parsedPort)
+		? DEFAULT_PROTOCOL_PORTS[targetUrl.protocol] ?? 0
+		: parsedPort;
+
+	for (const token of noProxy.split(/[,\s]+/)) {
+		const rule = parseNoProxyRule(token);
+		if (rule && matchesNoProxyRule(hostname, port, rule)) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+/**
+ * 判断 URL 是否应绕过应用代理。
+ * 本机/私有地址始终直连；外部地址命中 NO_PROXY / no_proxy 白名单时直连。
+ * 无法解析的 URL 默认仍使用代理。
+ */
 export function shouldBypassProxy(targetUrl: string): boolean {
 	try {
-		return isLocalOrPrivateHost(new URL(targetUrl).hostname);
+		const url = new URL(targetUrl);
+		return isLocalOrPrivateHost(url.hostname) || matchesNoProxy(url);
 	} catch {
 		return false;
 	}
