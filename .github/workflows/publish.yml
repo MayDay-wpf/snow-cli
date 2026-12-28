@@ -131,7 +131,7 @@ jobs:
 
             ### What's New
 
-            - Add default User-Agent support to fetch requests, ensuring custom request headers take precedence
+            -  honor NO_PROXY in shouldBypassProxy
 
             ### Installation
             ```bash
